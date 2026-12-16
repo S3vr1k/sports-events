@@ -66,10 +66,21 @@ jobs:
       WEB_IMAGE: ghcr.io/s3vr1k/sports-events-web:${{ github.sha }}
     steps:
       - uses: actions/checkout@v5
-      - uses: helm/kind-action@v1
-        with:
-          cluster_name: sports-events
-          config: k8s/kind.yml
+      - name: Create two-node Kubernetes cluster
+        env:
+          KIND_VERSION: v0.33.0
+          KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+          KIND_NODE: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+        run: |
+          kind_bin="$RUNNER_TEMP/kind"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64" \
+            --output "$kind_bin"
+          printf '%s  %s\n' "$KIND_SHA256" "$kind_bin" | sha256sum --check
+          chmod +x "$kind_bin"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          "$kind_bin" create cluster --name sports-events --config k8s/kind.yml \
+            --image "$KIND_NODE" --wait 120s
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -84,4 +95,8 @@ jobs:
           bash scripts/deploy-k8s.sh "$API_IMAGE" "$WEB_IMAGE"
           bash scripts/check-k8s.sh --full
       - if: failure()
-        run: kubectl --context kind-sports-events -n sports-events get pods,events -o wide
+        name: Show Kubernetes diagnostics
+        run: |
+          if kubectl config get-contexts -o name | grep -qx kind-sports-events; then
+            kubectl --context kind-sports-events -n sports-events get pods,events -o wide
+          fi
