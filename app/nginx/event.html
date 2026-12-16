@@ -40,18 +40,39 @@
         <p id="event-description"></p>
         <p><strong>Место проведения:</strong> <span id="event-location"></span></p>
         <a class="button" id="event-register" href="/registration.html">Зарегистрироваться</a>
-        <div class="medals-panel">
-          <h2>Нормативы на медали</h2>
-          <p>Нормативы и возрастные категории будут добавлены после утверждения организатором.</p>
-          <ul>
-            <li>Золотая медаль — норматив уточняется.</li>
-            <li>Серебряная медаль — норматив уточняется.</li>
-            <li>Бронзовая медаль — норматив уточняется.</li>
-          </ul>
+        <div class="result-toolbar">
+          <div>
+            <h2>Участники и результаты</h2>
+            <p class="muted" id="result-rules"></p>
+          </div>
+          <button class="button button-outline" id="refresh-results" type="button">Обновить</button>
         </div>
-        <h2>Участники соревнования</h2>
-        <p id="event-participants-state" role="status"></p>
-        <ul id="event-participants-list" class="event-participants-list"></ul>
+        <p id="results-state" role="status"></p>
+        <div class="table-wrap" id="results-table" hidden>
+          <table class="results-table" aria-label="Таблица результатов">
+            <thead><tr><th scope="col">Место</th><th scope="col">Участник</th><th scope="col">Результат</th><th scope="col">Медаль</th></tr></thead>
+            <tbody id="results-body"></tbody>
+          </table>
+        </div>
+        <details class="organizer-panel">
+          <summary>Организатор соревнования</summary>
+          <div id="organizer-access"></div>
+          <form class="result-form" id="result-form" hidden>
+            <div>
+              <label for="result-participant">Участник</label>
+              <select id="result-participant" required></select>
+            </div>
+            <div>
+              <label for="result-value" id="result-value-label">Результат</label>
+              <input id="result-value" type="number" inputmode="decimal" required>
+            </div>
+            <div class="result-actions">
+              <button class="button" id="save-result" type="submit">Сохранить</button>
+              <button class="button button-outline" id="clear-result" type="button">Сбросить результат</button>
+            </div>
+          </form>
+          <p class="form-message" id="result-message" role="status"></p>
+        </details>
       </div>
     </section>
     <noscript><p class="section">Включите JavaScript, чтобы загрузить данные соревнований и участников и пользоваться регистрацией.</p></noscript>

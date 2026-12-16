@@ -3,6 +3,7 @@ const $ = (selector) => document.querySelector(selector);
 const params = new URLSearchParams(window.location.search);
 let events = [];
 let participants = [];
+let organizerToken = sessionStorage.getItem('organizer-token') || '';
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -20,7 +21,10 @@ function link(text, href, className = 'card-link') {
 async function api(path, options = {}) {
   let response;
   try {
-    response = await fetch(`/api${path}`, { ...options, signal: AbortSignal.timeout(12000) });
+    response = await fetch(`/api${path}`, {
+      ...options, signal: AbortSignal.timeout(12000),
+      headers: { ...options.headers, ...(organizerToken ? { Authorization: `Bearer ${organizerToken}` } : {}) },
+    });
   } catch {
     throw new Error('Не удалось связаться с сервером. Попробуйте ещё раз позже.');
   }
@@ -31,9 +35,75 @@ async function api(path, options = {}) {
     throw new Error('Сервер временно недоступен. Попробуйте ещё раз.');
   }
   if (!response.ok) {
-    throw new Error(typeof data.detail === 'string' ? data.detail : 'Проверьте заполненные поля и попробуйте ещё раз.');
+    const error = new Error(typeof data.detail === 'string' ? data.detail : 'Проверьте заполненные поля и попробуйте ещё раз.');
+    error.status = response.status;
+    throw error;
   }
   return data;
+}
+
+function organizerAccess(onChange) {
+  const access = $('#organizer-access');
+  const status = element('p', 'form-message');
+  status.setAttribute('role', 'status');
+
+  function setToken(token) {
+    organizerToken = token;
+    if (token) sessionStorage.setItem('organizer-token', token);
+    else sessionStorage.removeItem('organizer-token');
+    render();
+  }
+
+  function render() {
+    onChange(Boolean(organizerToken));
+    status.textContent = '';
+    if (organizerToken) {
+      const logout = element('button', 'button button-outline', 'Выйти');
+      logout.type = 'button';
+      logout.onclick = () => setToken('');
+      access.replaceChildren(logout);
+      return;
+    }
+    const form = element('form');
+    const field = element('div');
+    const label = element('label', '', 'Пароль организатора');
+    label.htmlFor = 'organizer-password';
+    const input = element('input');
+    input.id = 'organizer-password';
+    input.type = 'password';
+    input.required = true;
+    input.maxLength = 256;
+    input.autocomplete = 'current-password';
+    const submit = element('button', 'button', 'Войти');
+    submit.type = 'submit';
+    field.append(label, input);
+    form.append(field, submit);
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      submit.disabled = true;
+      try {
+        const session = await api('/organizer/login', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: input.value }),
+        });
+        setToken(session.token);
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        submit.disabled = false;
+      }
+    };
+    access.replaceChildren(form, status);
+  }
+
+  render();
+  if (organizerToken) {
+    const token = organizerToken;
+    api('/organizer/session').catch((error) => {
+      if (error.status === 401 && organizerToken === token) setToken('');
+    });
+  }
+  return () => setToken('');
 }
 
 function showMessage(selector, message, isError = false) {
@@ -81,16 +151,11 @@ async function loadEventsPage() {
         link('Регистрация', `/registration.html?discipline=${discipline}`)
       );
       card.append(element('h2', '', event.title), element('p', 'event-description', event.description));
-      card.append(element('p', 'event-location', event.location), bottom);
+      card.append(element('p', 'event-location', event.location));
+      if (event.result_unit) card.append(element('p', 'event-location', `Единица результата: ${event.result_unit}`));
+      card.append(bottom);
       grid.append(card);
     });
-    if (!events.some((event) => event.event === 'chess')) {
-      const planned = element('article', 'event-card planned');
-      planned.append(element('h2', '', 'Шахматы'));
-      planned.append(element('p', 'event-description', 'Шахматный турнир. Условия проведения уточняются.'));
-      planned.append(element('span', 'planned-label', 'Регистрация пока не открыта'));
-      grid.append(planned);
-    }
     showMessage('#events-state', events.length ? '' : 'Организатор пока не добавил соревнования.');
   } catch (error) {
     retryMessage('#events-state', error, loadEventsPage);
@@ -113,26 +178,109 @@ async function loadEventPage() {
     $('#event-register').href = `/registration.html?discipline=${encodeURIComponent(discipline)}`;
     $('#event-content').hidden = false;
     showMessage('#event-state', '');
-    await loadEventParticipants(discipline);
+    await setupResults(event);
   } catch (error) {
     retryMessage('#event-state', error, loadEventPage);
   }
 }
 
-async function loadEventParticipants(discipline) {
-  showMessage('#event-participants-state', 'Загружаем участников…');
-  try {
-    const people = await api(`/events/${encodeURIComponent(discipline)}/participants`);
-    $('#event-participants-list').replaceChildren();
-    people.forEach((person) => {
-      const item = element('li');
-      item.append(link(person.name, `/participant.html?id=${person.id}`, 'person-button'));
-      $('#event-participants-list').append(item);
-    });
-    showMessage('#event-participants-state', people.length ? `Регистраций: ${people.length}` : 'Пока нет зарегистрированных участников.');
-  } catch (error) {
-    retryMessage('#event-participants-state', error, () => loadEventParticipants(discipline));
+async function setupResults(event) {
+  let people = [];
+  let saving = false;
+  const form = $('#result-form');
+  const select = $('#result-participant');
+  const input = $('#result-value');
+  const refresh = $('#refresh-results');
+  const save = $('#save-result');
+  const clear = $('#clear-result');
+
+  $('#result-rules').textContent = event.result_unit
+    ? `Единица измерения — ${event.result_unit}. Лучшим считается ${event.result_lower_is_better ? 'меньший' : 'больший'} результат.`
+    : 'Результаты для этой дисциплины пока не настроены.';
+  $('#result-value-label').textContent = `Результат, ${event.result_unit || 'ед.'}`;
+  input.step = event.result_step || 'any';
+  input.min = event.result_min ?? '0';
+  input.max = event.result_max ?? '';
+
+  function selectedPerson() {
+    return people.find((person) => String(person.id) === select.value);
   }
+
+  function syncForm() {
+    const person = selectedPerson();
+    input.value = person?.value ?? '';
+    save.disabled = !person || saving;
+    clear.disabled = person?.value == null || saving;
+  }
+
+  async function loadResults() {
+    refresh.disabled = true;
+    showMessage('#results-state', 'Загружаем результаты…');
+    try {
+      people = await api(`/events/${encodeURIComponent(event.event)}/results`);
+      const previous = select.value;
+      select.replaceChildren(new Option('Выберите участника', ''));
+      const rows = people.map((person) => {
+        select.add(new Option(`${person.name} · №${person.id}`, person.id));
+        const name = element('td');
+        name.append(link(person.name, `/participant.html?id=${person.id}`, 'person-button'));
+        const value = person.value == null ? '—' : `${Number(person.value).toLocaleString('ru')} ${event.result_unit}`;
+        const row = element('tr');
+        row.append(element('td', '', person.place ?? '—'), name, element('td', '', value), element('td', '', person.medal ?? '—'));
+        return row;
+      });
+      select.value = people.some((person) => String(person.id) === previous) ? previous : '';
+      syncForm();
+      $('#results-body').replaceChildren(...rows);
+      $('#results-table').hidden = !people.length;
+      const scored = people.filter((person) => person.place != null).length;
+      showMessage('#results-state', people.length ? `Участников: ${people.length}. Есть результат: ${scored}.` : 'Пока нет зарегистрированных участников.');
+      return true;
+    } catch (error) {
+      retryMessage('#results-state', error, loadResults);
+      return false;
+    } finally {
+      refresh.disabled = saving;
+    }
+  }
+
+  const clearSession = organizerAccess((signedIn) => {
+    form.hidden = !signedIn || !event.result_unit;
+  });
+
+  async function submitResult(value) {
+    const person = selectedPerson();
+    if (!person || saving) return;
+    saving = true;
+    save.disabled = clear.disabled = refresh.disabled = select.disabled = input.disabled = true;
+    showMessage('#result-message', '');
+    try {
+      await api(`/participants/${person.id}/result`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ value }),
+      });
+      const updated = await loadResults();
+      showMessage('#result-message', updated ? 'Сохранено. Места пересчитаны.' : 'Сохранено. Нажмите «Обновить», чтобы загрузить таблицу.');
+      $('#result-message').classList.add('is-success');
+    } catch (error) {
+      if (error.status === 401) clearSession();
+      showMessage('#result-message', error.message, true);
+    } finally {
+      saving = false;
+      refresh.disabled = select.disabled = input.disabled = false;
+      save.disabled = !selectedPerson();
+      clear.disabled = selectedPerson()?.value == null;
+    }
+  }
+
+  refresh.onclick = loadResults;
+  select.onchange = syncForm;
+  form.onsubmit = (submit) => {
+    submit.preventDefault();
+    submitResult(input.value);
+  };
+  clear.onclick = () => submitResult(null);
+  await loadResults();
 }
 
 function renderParticipants() {
@@ -203,6 +351,7 @@ async function loadParticipantPage() {
     $('#participant-content').hidden = false;
     const button = $('#cancel-registration');
     button.disabled = false;
+    const clearSession = organizerAccess((signedIn) => { button.hidden = !signedIn; });
     button.onclick = async () => {
       if (!window.confirm(`Отменить регистрацию «${person.name}» на «${event.title}»?`)) return;
       button.disabled = true;
@@ -211,6 +360,7 @@ async function loadParticipantPage() {
         $('#participant-content').hidden = true;
         showMessage('#participant-state', 'Регистрация отменена. Вы можете вернуться к списку участников.');
       } catch (error) {
+        if (error.status === 401) clearSession();
         showMessage('#participant-state', error.message, true);
         button.disabled = false;
       }

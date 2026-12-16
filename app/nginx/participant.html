@@ -42,8 +42,11 @@
           <div><dt>Дисциплина</dt><dd><a id="participant-event" href="/events.html"></a></dd></div>
           <div><dt>Место проведения</dt><dd id="participant-location"></dd></div>
         </dl>
-        <button class="button button-danger" id="cancel-registration" type="button" disabled>Отменить регистрацию</button>
-        <p class="form-help">Будет удалена только регистрация на указанную дисциплину.</p>
+        <details class="organizer-panel">
+          <summary>Организатор соревнования</summary>
+          <div id="organizer-access"></div>
+          <button class="button button-danger" id="cancel-registration" type="button" hidden>Отменить регистрацию</button>
+        </details>
       </div>
     </section>
     <noscript><p class="section">Включите JavaScript, чтобы загрузить данные соревнований и участников и пользоваться регистрацией.</p></noscript>

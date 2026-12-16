@@ -1,0 +1,215 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: db
+spec:
+  selector: {app: db}
+  ports:
+    - port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: db
+spec:
+  serviceName: db
+  replicas: 1
+  selector:
+    matchLabels: {app: db}
+  template:
+    metadata:
+      labels: {app: db}
+    spec:
+      nodeSelector: {sports-events/role: data}
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: db
+          image: postgres:17.12-alpine
+          env:
+            - {name: POSTGRES_DB, value: sports-events}
+            - {name: POSTGRES_USER, value: sevrik}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: festival-passwords, key: database}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+          readinessProbe:
+            exec:
+              command: [pg_isready, -h, 127.0.0.1, -U, sevrik, -d, sports-events]
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: init, mountPath: /docker-entrypoint-initdb.d}
+      volumes:
+        - name: init
+          configMap: {name: database-init}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 1Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fastapi
+spec:
+  selector: {app: fastapi}
+  ports:
+    - port: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fastapi
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: fastapi}
+  template:
+    metadata:
+      labels: {app: fastapi}
+    spec:
+      nodeSelector: {sports-events/role: web}
+      containers:
+        - name: fastapi
+          image: sports-events-api:dev
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: DB_HOST, value: db}
+            - {name: DB_PORT, value: "5432"}
+            - {name: DB_NAME, value: sports-events}
+            - {name: DB_USER, value: sevrik}
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: festival-passwords, key: database}
+            - name: ORGANIZER_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: festival-passwords, key: organizer}
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            periodSeconds: 4
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+spec:
+  selector: {app: frontend}
+  ports:
+    - port: 80
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: frontend}
+  template:
+    metadata:
+      labels: {app: frontend}
+    spec:
+      nodeSelector: {sports-events/role: web}
+      containers:
+        - name: frontend
+          image: sports-events-web:dev
+          imagePullPolicy: IfNotPresent
+          readinessProbe:
+            httpGet: {path: /, port: 80}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: proxy
+spec:
+  selector: {app: proxy}
+  ports:
+    - port: 80
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: proxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: proxy}
+  template:
+    metadata:
+      labels: {app: proxy}
+      annotations: {festival/proxy-config-revision: "PROXY_CONFIG_REVISION"}
+    spec:
+      nodeSelector: {sports-events/role: data}
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: proxy
+          image: nginx:1.30.6
+          readinessProbe:
+            tcpSocket: {port: 80}
+          volumeMounts:
+            - {name: config, mountPath: /etc/nginx/conf.d}
+      volumes:
+        - name: config
+          configMap: {name: proxy-config}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pgadmin
+spec:
+  selector: {app: pgadmin}
+  ports:
+    - port: 80
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pgadmin
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: pgadmin}
+  template:
+    metadata:
+      labels: {app: pgadmin}
+    spec:
+      nodeSelector: {sports-events/role: data}
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      securityContext:
+        fsGroup: 5050
+      containers:
+        - name: pgadmin
+          image: dpage/pgadmin4:9
+          env:
+            - {name: PGADMIN_DEFAULT_EMAIL, value: admin@example.com}
+            - name: PGADMIN_DEFAULT_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: festival-passwords, key: pgadmin}
+          readinessProbe:
+            httpGet: {path: /misc/ping, port: 80}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/pgadmin}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: pgadmin-data}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pgadmin-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 256Mi}

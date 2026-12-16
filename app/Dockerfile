@@ -7,6 +7,7 @@ RUN pip install --no-cache-dir uv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen
 
-COPY app/main.py ./main.py
+COPY app/main.py app/organizer.py ./
+COPY db/init.sql db/001_results.sql ./
 
-CMD [ "uv", "run", "fastapi", "run", "main.py" ]
+CMD ["/app/.venv/bin/fastapi", "run", "main.py"]
